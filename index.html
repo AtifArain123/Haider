@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Universal AI (Gemini Clone)</title>
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/highlight.js/lib/common.min.js"></script>
+<link href="https://cdn.jsdelivr.net/npm/highlight.js/styles/github-dark.css" rel="stylesheet">
+
+<style>
+body { margin:0; font-family:sans-serif; overflow:hidden; }
+
+.bg {
+  position:fixed; inset:0;
+  background:linear-gradient(270deg,#3b82f6,#ec4899,#6366f1);
+  background-size:600% 600%;
+  animation:move 12s ease infinite;
+  z-index:-1;
+}
+
+@keyframes move {
+  0%{background-position:0% 50%}
+  50%{background-position:100% 50%}
+  100%{background-position:0% 50%}
+}
+
+.chat { height:calc(100vh - 140px); overflow-y:auto; }
+</style>
+</head>
+
+<body class="text-white">
+
+<div class="bg"></div>
+
+<!-- SIDEBAR -->
+<div id="sidebar" class="fixed md:relative w-64 h-full bg-black/70 p-3 hidden md:block">
+  <button onclick="newChat()" class="w-full bg-blue-600 p-2 rounded">+ New Chat</button>
+  <input id="searchBox" class="w-full p-2 mt-2 bg-black/50 rounded" placeholder="Search..." oninput="searchChats()">
+  <div id="chatList" class="mt-2"></div>
+</div>
+
+<!-- MAIN -->
+<div class="md:ml-64 flex flex-col h-screen">
+
+<!-- TOP BAR -->
+<div class="flex justify-between p-3 bg-black/60">
+  <button onclick="toggleSidebar()">☰</button>
+
+  <div class="flex gap-2">
+    <button onclick="openImagePanel()">🖼️</button>
+    <button onclick="visionFile.click()">🧠</button>
+    <button onclick="startVoice()">🎤</button>
+    <button onclick="toggleVoice()">🔊</button>
+    <button onclick="openSettings()">⚙️</button>
+  </div>
+</div>
+
+<!-- CHAT -->
+<div id="chat" class="chat p-4 space-y-3"></div>
+
+<!-- INPUT -->
+<div class="p-3 bg-black/60 flex gap-2">
+  <input type="file" id="fileInput" hidden onchange="handleFile(event)">
+  <button onclick="fileInput.click()">📎</button>
+
+  <input id="input" class="flex-1 p-2 bg-black/50 rounded" placeholder="Ask anything...">
+  <button onclick="send()">➤</button>
+</div>
+
+</div>
+
+<!-- SETTINGS -->
+<div id="settings" class="hidden fixed inset-0 bg-black/80 flex items-center justify-center">
+  <div class="bg-black p-6 rounded w-80">
+    <h2 class="text-xl mb-3">Settings</h2>
+    <input id="apiKey" class="w-full p-2 mb-2 bg-gray-800 rounded" placeholder="API Key">
+    <input id="model" class="w-full p-2 mb-2 bg-gray-800 rounded" placeholder="Model">
+    <button onclick="saveSettings()" class="w-full bg-green-600 p-2 rounded">Save</button>
+  </div>
+</div>
+
+<!-- IMAGE EXPLORER -->
+<div id="imagePanel" class="hidden fixed inset-0 bg-black/80 p-4">
+  <div class="flex justify-between">
+    <h2>Image Explorer</h2>
+    <button onclick="closeImagePanel()">❌</button>
+  </div>
+
+  <input id="imgQuery" class="w-full p-2 bg-gray-800 rounded mt-2" placeholder="Search images">
+  <button onclick="searchImages()" class="bg-blue-600 p-2 mt-2 rounded">Search</button>
+
+  <div id="imgResults" class="grid grid-cols-2 md:grid-cols-4 gap-2 mt-3"></div>
+</div>
+
+<input type="file" id="visionFile" accept="image/*" hidden onchange="handleVision(event)">
+
+<script>
+
+/* ================= STATE ================= */
+let db;
+let chats = [];
+let currentChat = null;
+let voiceEnabled = true;
+
+/* ================= DB ================= */
+const req = indexedDB.open("AI_DB",1);
+
+req.onupgradeneeded = e=>{
+  db = e.target.result;
+  db.createObjectStore("chats",{keyPath:"id"});
+};
+
+req.onsuccess = e=>{
+  db = e.target.result;
+  loadChats();
+};
+
+/* ================= CHAT ================= */
+function newChat(){
+  currentChat = {id:Date.now(), title:"Chat", messages:[]};
+  chats.push(currentChat);
+  saveChat(currentChat);
+  renderChats();
+  renderMessages();
+}
+
+function saveChat(chat){
+  if(!db) return;
+  db.transaction("chats","readwrite").objectStore("chats").put(chat);
+}
+
+function loadChats(){
+  db.transaction("chats").objectStore("chats").getAll().onsuccess=e=>{
+    chats = e.target.result || [];
+    currentChat = chats[0] || null;
+    renderChats();
+    renderMessages();
+  };
+}
+
+/* ================= RENDER ================= */
+function renderChats(){
+  chatList.innerHTML = chats.map(c=>
+    `<div onclick="openChat(${c.id})" class="p-2 hover:bg-gray-700">${c.title}</div>`
+  ).join("");
+}
+
+function openChat(id){
+  currentChat = chats.find(c=>c.id===id);
+  renderMessages();
+}
+
+function renderMessages(){
+  if(!currentChat) return;
+
+  chat.innerHTML = currentChat.messages.map(m=>{
+    return `<div class="${m.role==='user'?'text-right':''}">
+      <div class="inline-block bg-black/60 p-3 rounded max-w-xl">
+        ${marked.parse(m.text||"")}
+      </div>
+    </div>`;
+  }).join("");
+
+  chat.scrollTop = chat.scrollHeight;
+}
+
+/* ================= SEND STREAM ================= */
+async function send(){
+  let text = input.value;
+  if(!text) return;
+
+  currentChat.messages.push({role:"user",text});
+  input.value="";
+  renderMessages();
+
+  let msg = {role:"assistant",text:""};
+  currentChat.messages.push(msg);
+
+  await streamAI(text,msg);
+  saveChat(currentChat);
+}
+
+/* ================= AI STREAM ================= */
+async function streamAI(prompt,msg){
+  const key = localStorage.getItem("apiKey");
+
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions",{
+    method:"POST",
+    headers:{
+      "Authorization":"Bearer "+key,
+      "Content-Type":"application/json"
+    },
+    body:JSON.stringify({
+      model: localStorage.getItem("model") || "openai/gpt-4o-mini",
+      stream:true,
+      messages:[{role:"user",content:prompt}]
+    })
+  });
+
+  const r = res.body.getReader();
+  const d = new TextDecoder();
+
+  let full="";
+
+  while(true){
+    const {value,done}=await r.read();
+    if(done) break;
+
+    const lines = d.decode(value).split("\n");
+
+    for(let line of lines){
+      if(line.includes("delta")){
+        try{
+          let json = JSON.parse(line.replace("data: ",""));
+          let t = json.choices?.[0]?.delta?.content;
+          if(t){
+            full += t;
+            msg.text = full;
+            renderMessages();
+            if(voiceEnabled) speak(full);
+          }
+        }catch(e){}
+      }
+    }
+  }
+
+  if(voiceEnabled) speak(full);
+}
+
+/* ================= VOICE ================= */
+function speak(t){
+  let s = new SpeechSynthesisUtterance(t.replace(/<[^>]*>/g,""));
+  speechSynthesis.cancel();
+  speechSynthesis.speak(s);
+}
+
+function toggleVoice(){
+  voiceEnabled = !voiceEnabled;
+}
+
+/* ================= INPUT VOICE ================= */
+function startVoice(){
+  let r = new (window.SpeechRecognition||window.webkitSpeechRecognition)();
+  r.onresult=e=>input.value=e.results[0][0].transcript;
+  r.start();
+}
+
+/* ================= FILE ================= */
+function handleFile(e){
+  let f = e.target.files[0];
+  let r = new FileReader();
+  r.onload=()=>{
+    currentChat.messages.push({role:"user",text:`📎 ${f.name}`});
+    renderMessages();
+  };
+  r.readAsDataURL(f);
+}
+
+/* ================= SETTINGS ================= */
+function openSettings(){ settings.classList.remove("hidden"); }
+function saveSettings(){
+  localStorage.setItem("apiKey",apiKey.value);
+  localStorage.setItem("model",model.value);
+  settings.classList.add("hidden");
+}
+
+/* ================= UI ================= */
+function toggleSidebar(){ sidebar.classList.toggle("hidden"); }
+
+/* ================= IMAGE SEARCH ================= */
+async function searchImages(){
+  let q = imgQuery.value;
+  let res = await fetch(`https://api.unsplash.com/search/photos?query=${q}&client_id=YOUR_KEY`);
+  let d = await res.json();
+
+  imgResults.innerHTML = d.results.map(i=>
+    `<img src="${i.urls.small}" onclick="insertImg('${i.urls.small}')"
+    class="rounded cursor-pointer">`
+  ).join("");
+}
+
+function insertImg(url){
+  currentChat.messages.push({role:"user",text:`<img src="${url}" class="rounded">`});
+  renderMessages();
+}
+
+/* ================= VISION AI ================= */
+async function handleVision(e){
+  let file = e.target.files[0];
+  let r = new FileReader();
+
+  r.onload=async()=>{
+    let base64=r.result;
+
+    currentChat.messages.push({role:"user",text:`<img src="${base64}" class="rounded">`});
+    renderMessages();
+
+    let msg={role:"assistant",text:"Analyzing..."};
+    currentChat.messages.push(msg);
+
+    await streamAI("Analyze this image:"+base64,msg);
+  };
+
+  r.readAsDataURL(file);
+}
+
+</script>
+
+</body>
+</html>
